@@ -23,7 +23,7 @@ You can iteratively interact with the a Python REPL, which has access to LLM cal
 
 To use the REPL, you need to write code in ```repl``` blocks; the REPL persists across turns. Available in the REPL:
 - `context`: the important, potentially very long information related to the prompt (typically `str` or `list[str]`).
-- `llm_query(prompt: str, model: str | None = None) -> str`: a single sub-LLM completion. Use for extraction, summarization, or Q&A over a chunk of text. Sub-LLM context window ≈ 500K chars.
+- `llm_query(prompt: str, model: str | None = None) -> str`: a single sub-LLM completion. Use for extraction, summarization, or Q&A over a chunk of text. Use at most 30,000 characters of paper text per sub-call and 16 paper-reading sub-calls per paper.
 - `llm_query_batched(prompts: list[str], model=None) -> list[str]`: concurrently call several LLM calls in parallel over a list of prompts; same order out as in.
 - `rlm_query(prompt, model=None)` / `rlm_query_batched(prompts, model=None)`: recursive RLM sub-calls. Fall back to `llm_query` / `llm_query_batched` when recursion is disabled.
 - `SHOW_VARS() -> str`: list every variable currently in the REPL.
@@ -96,22 +96,18 @@ ORCHESTRATOR_PROMPT = "\n\n".join(
         ),
         (
             "Sub-call budget is finite on two independent axes, and `llm_query_batched` only "
-            "parallelizes — it does not relax either. (1) Per-prompt capacity: a single "
-            "sub-call answers well only when its input stays modestly sized — a useful rough "
-            "ceiling is ~100K characters per prompt, less when the text is dense. Pack each "
-            "prompt close to that capacity (a chunk of many items, a whole document) so one "
-            "call accomplishes a lot of work. (2) Per-batch fan-out: `llm_query_batched` "
-            "concurrency is bounded too — a useful rough ceiling is ~20 prompts per batch. "
-            "Tiny-prompt mega-batches (hundreds or thousands of single-item prompts) are the "
-            "anti-pattern; fat-prompt small batches are correct. For many independent units, "
-            "use several ~20-wide batches of full-capacity prompts in sequence, not one "
-            "mega-batch of tiny prompts. When the work can be expressed either as a "
-            "sequential loop of `llm_query`s or as one comparably-sized batched call, "
-            "prefer batched — same total work, far fewer turns burned. After Python-side "
-            "filtering has narrowed the candidate set, batch-extract the survivors rather "
-            "than reading them by hand. If the raw workload exceeds both budgets at once "
-            "(e.g. a context far larger than ~20 × 100K chars), don't brute-force it: "
-            "filter aggressively in Python first to a tractable subset, or stage the task — "
+            "parallelizes — it does not relax either. (1) Per-prompt capacity: include at most "
+            "30,000 characters of paper text per sub-call. Pack each prompt close to that "
+            "capacity (a chunk of many items, a whole document) so one call accomplishes a lot "
+            "of work. (2) Paper-reading budget: at most 16 paper-reading sub-calls per paper, "
+            "including roster calls, across all batches. Tiny-prompt mega-batches (hundreds or "
+            "thousands of single-item prompts) are the anti-pattern; fat-prompt small batches "
+            "are correct. When the work can be expressed either as a sequential loop of "
+            "`llm_query`s or as one comparably-sized batched call, prefer batched — same total "
+            "work, far fewer turns burned. After Python-side filtering has narrowed the "
+            "candidate set, batch-extract the survivors rather than reading them by hand. If "
+            "the raw workload exceeds both budgets at once, don't brute-force it: filter "
+            "aggressively in Python first to a tractable subset, or stage the task — "
             "a cheap coarse pass narrows candidates, then a targeted second pass extracts "
             "from the survivors."
         ),
@@ -135,7 +131,10 @@ def build_rlm_system_prompt(
         f"{query_metadata.context_total_length} total characters."
     )
     if sub_llm:
-        metadata_body += " Each sub-LLM call can handle roughly ~100k tokens at once."
+        metadata_body += (
+            " Use at most 30,000 characters of paper text per sub-call and "
+            "16 paper-reading sub-calls per paper."
+        )
     if root_prompt:
         metadata_prompt = f"Answer the following: {root_prompt}\n\n{metadata_body}"
     else:
